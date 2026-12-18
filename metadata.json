@@ -1,0 +1,6 @@
+{
+  "name": "KalaKriti",
+  "description": "KalaKriti converts hand-drawn physics diagrams into interactive visualisations where students adjust variables and see forces, motion, and energy respond in real time.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

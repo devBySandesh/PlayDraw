@@ -1,0 +1,93 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #F6F2E9;
+    background-image:
+      linear-gradient(to right, rgba(220, 212, 198, 0.45) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(220, 212, 198, 0.45) 1px, transparent 1px);
+    background-size: 28px 28px;
+    color: #1B2A36;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+/* Touch-optimized precision range input styling */
+input[type="range"].kalakriti-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 999px;
+  background: #2C3E4D;
+  outline: none;
+  touch-action: pan-y;
+}
+
+input[type="range"].kalakriti-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #7BC49D;
+  border: 2.5px solid #F6F2E9;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+input[type="range"].kalakriti-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.1);
+  background: #98D6B4;
+}
+
+input[type="range"].kalakriti-slider::-moz-range-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: #7BC49D;
+  border: 2.5px solid #F6F2E9;
+  cursor: pointer;
+  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
+}
+
+@media (min-width: 640px) {
+  input[type="range"].kalakriti-slider {
+    height: 6px;
+  }
+
+  input[type="range"].kalakriti-slider::-webkit-slider-thumb {
+    width: 18px;
+    height: 18px;
+    border-width: 2px;
+  }
+
+  input[type="range"].kalakriti-slider::-moz-range-thumb {
+    width: 18px;
+    height: 18px;
+    border-width: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
