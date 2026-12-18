@@ -48,6 +48,33 @@ function sanitizeSource(value: unknown): 'read_from_diagram' | 'missing' | 'uncl
   return 'missing';
 }
 
+function parseJsonResponse(raw: string): Record<string, unknown> {
+  const cleaned = raw
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned) as Record<string, unknown>;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as Record<string, unknown>;
+    }
+    throw new Error('Invalid JSON returned by model.');
+  }
+}
+
+function isRateLimitError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('too_many_requests') ||
+    raw.includes('Rate limit') ||
+    raw.includes('429')
+  );
+}
+
 function formatGeminiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
@@ -56,10 +83,11 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
       message: 'Please check your GEMINI_API_KEY in Settings > Secrets.',
     };
   }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+  if (isRateLimitError(err)) {
     return {
       status: 429,
-      message: 'Gemini API rate limit reached. Please wait a moment and try again.',
+      message:
+        'Daily Free Tier rate limit reached for Gemini. Please retry later or select a billing-enabled API key in Settings > Secrets.',
     };
   }
   return {
@@ -68,89 +96,37 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
-const EXTRACT_SCHEMA = {
-  type: 'object',
-  properties: {
-    diagram_type: {
-      type: 'string',
-      enum: ['inclined_plane', 'projectile', 'simple_pendulum', 'unsupported', 'ambiguous'],
-    },
-    confidence: { type: 'number' },
-    parameters: {
-      type: 'object',
-      properties: {
-        angle_degrees: { anyOf: [{ type: 'number' }, { type: 'null' }] },
-        mass_kg: { anyOf: [{ type: 'number' }, { type: 'null' }] },
-        friction_coefficient: { anyOf: [{ type: 'number' }, { type: 'null' }] },
-        initial_velocity_mps: { anyOf: [{ type: 'number' }, { type: 'null' }] },
-        length_m: { anyOf: [{ type: 'number' }, { type: 'null' }] },
-        height_m: { anyOf: [{ type: 'number' }, { type: 'null' }] },
-        gravity_mps2: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+async function createJsonInteractionWithFallback(
+  ai: GoogleGenAI,
+  input: Parameters<GoogleGenAI['interactions']['create']>[0]['input']
+) {
+  try {
+    return await ai.interactions.create({
+      model: 'gemini-4-hydrogen',
+      input,
+      generation_config: { thinking_level: 'low' },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
       },
-      required: [
-        'angle_degrees',
-        'mass_kg',
-        'friction_coefficient',
-        'initial_velocity_mps',
-        'length_m',
-        'height_m',
-        'gravity_mps2',
-      ],
-    },
-    field_sources: {
-      type: 'object',
-      properties: {
-        angle_degrees: { type: 'string', enum: ['read_from_diagram', 'missing', 'unclear'] },
-        mass_kg: { type: 'string', enum: ['read_from_diagram', 'missing', 'unclear'] },
-        friction_coefficient: { type: 'string', enum: ['read_from_diagram', 'missing', 'unclear'] },
+      store: false,
+    });
+  } catch (err) {
+    if (!isRateLimitError(err)) {
+      throw err;
+    }
+    console.warn('[Gemini] gemini-4-hydrogen rate-limited, falling back to gemini-3.5-flash-lite');
+    return await ai.interactions.create({
+      model: 'gemini-3.5-flash-lite',
+      input,
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
       },
-      required: ['angle_degrees', 'mass_kg', 'friction_coefficient'],
-    },
-    unclear_fields: {
-      type: 'array',
-      items: { type: 'string' },
-    },
-    confirmation_note: { type: 'string' },
-    explanation: { type: 'string' },
-    rubric_principles: {
-      type: 'array',
-      items: { type: 'string' },
-    },
-  },
-  required: [
-    'diagram_type',
-    'confidence',
-    'parameters',
-    'field_sources',
-    'unclear_fields',
-    'confirmation_note',
-    'explanation',
-    'rubric_principles',
-  ],
-};
-
-const TEACH_BACK_SCHEMA = {
-  type: 'object',
-  properties: {
-    correct_point: { type: 'string' },
-    misconception: { anyOf: [{ type: 'string' }, { type: 'null' }] },
-    rubric_coverage: { type: 'integer' },
-    principles_met: {
-      type: 'array',
-      items: { type: 'string' },
-    },
-    follow_up_question: { type: 'string' },
-    feedback: { type: 'string' },
-  },
-  required: [
-    'correct_point',
-    'misconception',
-    'rubric_coverage',
-    'principles_met',
-    'follow_up_question',
-    'feedback',
-  ],
-};
+      store: false,
+    });
+  }
+}
 
 async function startServer() {
   const app = express();
@@ -197,32 +173,45 @@ async function startServer() {
 
 Identify the diagram type. Extract only values explicitly written or clearly labelled. Never invent a value: use null if it is missing or unreadable.
 
-Supported diagram types are inclined_plane, projectile and simple_pendulum.
-If the diagram is another type, return unsupported. If it could reasonably be more than one supported type, return ambiguous.
+Supported diagram types are "inclined_plane", "projectile", and "simple_pendulum".
+If the diagram is another type, return "unsupported". If it could reasonably be more than one supported type, return "ambiguous".
 
-Return JSON only matching the supplied schema. Include confidence (0.0 to 1.0), field_sources for angle_degrees, mass_kg, and friction_coefficient (read_from_diagram | missing | unclear), unclear_fields, one short confirmation_note telling the student what to confirm, a short explanation, and 3 rubric_principles. Write confirmation_note, explanation, and rubric_principles in the requested language: ${language}.`;
+Return valid JSON only with this exact structure (write confirmation_note, explanation, and rubric_principles in ${language}):
+{
+  "diagram_type": "inclined_plane | projectile | simple_pendulum | unsupported | ambiguous",
+  "confidence": 0.0,
+  "parameters": {
+    "angle_degrees": null,
+    "mass_kg": null,
+    "friction_coefficient": null,
+    "initial_velocity_mps": null,
+    "length_m": null,
+    "height_m": null,
+    "gravity_mps2": 9.81
+  },
+  "field_sources": {
+    "angle_degrees": "read_from_diagram | missing | unclear",
+    "mass_kg": "read_from_diagram | missing | unclear",
+    "friction_coefficient": "read_from_diagram | missing | unclear"
+  },
+  "unclear_fields": [],
+  "confirmation_note": "Short note telling the student what to confirm.",
+  "explanation": "Short explanation in ${language}.",
+  "rubric_principles": ["Principle 1", "Principle 2", "Principle 3"]
+}`;
 
     try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: [
-          {
-            type: 'image',
-            mime_type: mimeType,
-            data: base64Data,
-          },
-          {
-            type: 'text',
-            text: extractionPrompt,
-          },
-        ],
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: EXTRACT_SCHEMA,
+      const interaction = await createJsonInteractionWithFallback(ai, [
+        {
+          type: 'image',
+          mime_type: mimeType,
+          data: base64Data,
         },
-        store: false,
-      });
+        {
+          type: 'text',
+          text: extractionPrompt,
+        },
+      ]);
 
       const outputText = interaction.output_text?.trim();
       if (!outputText) {
@@ -230,7 +219,7 @@ Return JSON only matching the supplied schema. Include confidence (0.0 to 1.0), 
         return;
       }
 
-      const parsed = JSON.parse(outputText) as Record<string, unknown>;
+      const parsed = parseJsonResponse(outputText);
       const rawParams = (parsed.parameters as Record<string, unknown>) ?? {};
       const rawSources = (parsed.field_sources as Record<string, unknown>) ?? {};
 
@@ -301,6 +290,7 @@ Return JSON only matching the supplied schema. Include confidence (0.0 to 1.0), 
           rubricPrinciples.length === 3 ? rubricPrinciples : DEFAULT_INCLINED_RUBRIC,
       });
     } catch (err) {
+      console.error('[/api/extract error]', err);
       const { status, message } = formatGeminiError(err);
       res.status(status).json({ error: message });
     }
@@ -357,27 +347,24 @@ ${studentExplanation}
 
 Reply in ${language}.
 
-Return JSON only with:
-- correct_point: one thing the student got right
-- misconception: the single biggest misconception, or null
-- rubric_coverage: integer from 0 to 3
-- principles_met: array of rubric principles demonstrated
-- follow_up_question: one question that helps the student fix the idea
-- feedback: two or three encouraging sentences
+Return valid JSON only with this exact structure:
+{
+  "correct_point": "one thing the student got right",
+  "misconception": null,
+  "rubric_coverage": 0,
+  "principles_met": [],
+  "follow_up_question": "one question that helps the student fix the idea",
+  "feedback": "two or three encouraging sentences"
+}
 
-Do not grade accent, grammar or fluency. If the explanation is too unclear to judge, say so instead of marking it wrong. Do not simply give the full answer.`;
+Rules:
+- misconception must be the single biggest misconception as a string, or null if no major misconception is found.
+- rubric_coverage must be an integer from 0 to 3.
+- principles_met must be an array of the rubric principles demonstrated.
+- Do not grade accent, grammar or fluency. If the explanation is too unclear to judge, say so instead of marking it wrong. Do not simply give the full answer.`;
 
     try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        input: teachBackPrompt,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: TEACH_BACK_SCHEMA,
-        },
-        store: false,
-      });
+      const interaction = await createJsonInteractionWithFallback(ai, teachBackPrompt);
 
       const outputText = interaction.output_text?.trim();
       if (!outputText) {
@@ -385,7 +372,7 @@ Do not grade accent, grammar or fluency. If the explanation is too unclear to ju
         return;
       }
 
-      const parsed = JSON.parse(outputText) as Record<string, unknown>;
+      const parsed = parseJsonResponse(outputText);
       const rawCoverage = Number(parsed.rubric_coverage);
       const rubricCoverage = Number.isFinite(rawCoverage)
         ? Math.min(3, Math.max(0, Math.round(rawCoverage)))
@@ -420,6 +407,7 @@ Do not grade accent, grammar or fluency. If the explanation is too unclear to ju
             : 'Keep testing how angle and friction interact on the ramp.',
       });
     } catch (err) {
+      console.error('[/api/teach-back error]', err);
       const { status, message } = formatGeminiError(err);
       res.status(status).json({ error: message });
     }

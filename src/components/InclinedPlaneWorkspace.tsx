@@ -168,14 +168,32 @@ export function InclinedPlaneWorkspace({ onBackToLanding }: InclinedPlaneWorkspa
     e.target.value = '';
     if (!file) return;
 
-    const allowed = new Set(['image/png', 'image/jpeg', 'image/webp']);
-    const mimeType = allowed.has(file.type) ? file.type : 'image/jpeg';
-
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        void runExtraction(reader.result, mimeType);
-      }
+      if (typeof reader.result !== 'string') return;
+      const rawDataUrl = reader.result;
+      const img = new Image();
+      img.onload = () => {
+        const maxDim = 1280;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = targetW;
+        canvas.height = targetH;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          void runExtraction(rawDataUrl, file.type || 'image/jpeg');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, targetW, targetH);
+        const compressedUrl = canvas.toDataURL('image/jpeg', 0.86);
+        void runExtraction(compressedUrl, 'image/jpeg');
+      };
+      img.onerror = () => {
+        setExtractError('Could not decode the selected image. Please try PNG, JPEG, or WebP.');
+      };
+      img.src = rawDataUrl;
     };
     reader.onerror = () => {
       setExtractError('Could not read the selected image file.');
